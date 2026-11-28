@@ -112,6 +112,16 @@ class JdbcUrlSupport {
                     p.setProperty("sslHostnameValidation", "BASIC")
                 }
                 p.setProperty("loginTimeout", String.valueOf(connectSeconds))             // jcc: seconds
+                // OC230: no automatic client reroute. The server names alternate servers in its connect reply and JCC
+                // connects to them on a communication failure, unvetted: a hostile Db2 could send Darpan to an internal
+                // host (TLS does not stop it; the tenant supplies the CA). maxRetriesForClientReroute is JCC's retry
+                // count (-1 = its default); 0 retries none. The other switches are DB2BaseDataSource.NO (2).
+                p.setProperty("maxRetriesForClientReroute", "0")
+                p.setProperty("retryIntervalForClientReroute", "0")
+                p.setProperty("enableClientAffinitiesList", "2")
+                p.setProperty("enableSeamlessFailover", "2")
+                p.setProperty("enableAlternateServerListFirstConnect", "2")
+                p.setProperty("enableSysplexWLB", "false")
                 break
         }
         return p

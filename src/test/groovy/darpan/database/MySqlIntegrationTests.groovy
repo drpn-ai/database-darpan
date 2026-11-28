@@ -29,7 +29,7 @@ class MySqlIntegrationTests {
     }
     private static Map config() {
         [host: System.getenv("DARPAN_MYSQL_TEST_HOST"), port: (System.getenv("DARPAN_MYSQL_TEST_PORT") ?: "13306") as long,
-         databaseName: "recon_test", username: "root", password: System.getenv("DARPAN_MYSQL_TEST_PASSWORD") ?: "test",
+         databaseName: System.getenv("DARPAN_MYSQL_TEST_DATABASE") ?: "recon_test", username: "root", password: System.getenv("DARPAN_MYSQL_TEST_PASSWORD") ?: "test",
          requireTls: "N", connectTimeoutSeconds: 5L, queryTimeoutSeconds: 30L, maxRows: 1000L]
     }
 
@@ -69,5 +69,31 @@ class MySqlIntegrationTests {
         conn.setAutoCommit(false)   // READ ONLY is enforced per-transaction; match runExtraction's session shape
         assertThrows(Exception) { conn.createStatement().executeUpdate("INSERT INTO orders VALUES (99, 1, NOW())") }
         conn.close()
+    }
+
+    /**
+     * DAR-OPS-029 OC230 (GAP-19). Connector/J cancels a timed-out query from a second session it opens on its own timer
+     * thread. With the vetted address in a thread-local that session's socket factory had no pin, so KILL QUERY was never
+     * sent and the query ran its full length on the client's server. Here the connection is pinned the way
+     * VettedConnection pins it (the test host stands in for the vetted address) and a 1 s timeout stops a 20 s query.
+     */
+    @Test
+    void aTimedOutQueryOnAPinnedConnectionIsKilledOnTheServer() {
+        Map c = config()
+        Properties p = JdbcUrlSupport.connectionProperties(c)
+        p.setProperty("socketFactory", PinnedMysqlSocketFactory.name)
+        p.setProperty(VettedConnection.PIN_HOST, c.host as String)
+        p.setProperty(VettedConnection.PIN_ADDRESS, InetAddress.getByName(c.host as String).hostAddress)
+        def conn = DriverManager.getConnection(JdbcUrlSupport.buildUrl(c), p)
+        try {
+            def st = conn.createStatement()
+            st.setQueryTimeout(1)
+            long started = System.nanoTime()
+            assertThrows(java.sql.SQLTimeoutException) { st.executeQuery("SELECT SLEEP(20)") }
+            long ms = ((System.nanoTime() - started) / 1_000_000L) as long
+            assertTrue(ms < 10_000L, "KILL QUERY reached the server: the query stopped after ${ms} ms, not 20 s")
+        } finally {
+            conn.close()
+        }
     }
 }

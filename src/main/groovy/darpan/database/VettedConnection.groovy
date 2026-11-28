@@ -18,7 +18,8 @@ import java.util.function.Function
  * <ul>
  * <li>MySQL and PostgreSQL: the URL keeps the name, which TLS verifies (Connector/J SocketConnection.getHost, pgjdbc
  * HostSpec.getHost); the driver's socket factory (PinnedMysqlSocketFactory, PinnedPgSocketFactory) connects to the vetted
- * address.</li>
+ * address, which travels in the connection's own properties (PIN_HOST, PIN_ADDRESS). OC230: not a thread-local, because
+ * Connector/J cancels a timed-out query from a new session on its own timer thread; the properties reach that one too.</li>
  * <li>Db2: JCC has no socket-factory hook. With TLS required the URL keeps the name: a rebound connection cannot pass TLS
  * identity for it, so nothing is read; the residual TCP-connect probe (timing, error text) is accepted (Coordinator
  * 2026-11-28). Without TLS there is no identity to lose, so the URL names the vetted address.</li>
@@ -29,8 +30,9 @@ import java.util.function.Function
 class VettedConnection {
     private static final Logger logger = LoggerFactory.getLogger(VettedConnection)
 
-    /** The vetted [host, address] for the connection being opened on this thread; read by the pinned socket factories. */
-    static final ThreadLocal<Map> PIN = new ThreadLocal<Map>()
+    /** Driver properties carrying the vetted name and address (an IP literal) to the pinned socket factories. Neither driver sends them to the server. */
+    static final String PIN_HOST = "darpanVettedHost"
+    static final String PIN_ADDRESS = "darpanVettedAddress"
 
     /** The system resolver; a name that does not resolve answers no address (resolveVetted then refuses it). */
     static final Function<String, InetAddress[]> DNS = { String host ->
@@ -51,8 +53,8 @@ class VettedConnection {
         InetAddress address = JdbcUrlSupport.assertHostAllowed(host, false, lookup)[0]
         boolean tls = "Y".equalsIgnoreCase(config.requireTls?.toString() ?: "Y")
         switch (dialect) {
-            case "MYSQL": properties.setProperty("socketFactory", PinnedMysqlSocketFactory.name); break
-            case "POSTGRES": properties.setProperty("socketFactory", PinnedPgSocketFactory.name); break
+            case "MYSQL": pin(properties, PinnedMysqlSocketFactory.name, host, address); break
+            case "POSTGRES": pin(properties, PinnedPgSocketFactory.name, host, address); break
             case "DB2":
                 if (!tls) url = url.replaceFirst("//" + java.util.regex.Pattern.quote(host) + ":", "//" + literal(address) + ":")
                 break
@@ -65,10 +67,15 @@ class VettedConnection {
     /** The driver's own connect: DriverManager.getConnection(url, properties). */
     static final Closure<Connection> DRIVER = { String url, Properties properties -> DriverManager.getConnection(url, properties) }
 
-    /** connect(url, properties) to target(config), DRIVER in production: the vetted address is pinned for this thread while the driver connects. */
+    private static void pin(Properties properties, String socketFactory, String host, InetAddress address) {
+        properties.setProperty("socketFactory", socketFactory)
+        properties.setProperty(PIN_HOST, host)
+        properties.setProperty(PIN_ADDRESS, address.hostAddress)
+    }
+
+    /** connect(url, properties) to target(config), DRIVER in production. */
     static Connection open(Map config, Closure<Connection> connect = DRIVER) {
         Map t = target(config)
-        if (t.address != null) PIN.set([host: t.host, address: t.address])
         try {
             return connect.call(t.url as String, t.get("driverProperties") as Properties)
         } catch (java.sql.SQLException e) {
@@ -77,8 +84,6 @@ class VettedConnection {
             // address. The tenant sees the host and port only; the redacted driver text goes to the log (the alerts digest).
             logger.warn("Db2 TLS connection to {} failed: {}", t.endpoint, SecretRedactor.redact(e.message ?: e.class.simpleName))
             throw new java.sql.SQLException("Could not connect to ${t.endpoint} over TLS.".toString(), (String) e.SQLState)
-        } finally {
-            PIN.remove()
         }
     }
 
@@ -87,12 +92,15 @@ class VettedConnection {
         return address instanceof Inet6Address ? "[" + address.hostAddress + "]" : address.hostAddress
     }
 
-    /** The pinned address for host, or an IOException: a factory made with no pin, or asked for another host, never connects. */
-    static InetAddress pinnedFor(Map pin, String host) throws IOException {
-        if (pin == null || pin.address == null) throw new IOException("No vetted address to connect to.")
-        if (host != null && !host.equalsIgnoreCase(pin.host as String)) {
-            throw new IOException("Refusing to connect to ${host}: the vetted host is ${pin.host}.".toString())
+    /**
+     * The pinned address for host, or an IOException: a factory with no pin, or asked for another host, never connects.
+     * pinnedAddress is the IP literal target() wrote, so InetAddress.getByName only parses it (no lookup).
+     */
+    static InetAddress pinnedFor(String pinnedHost, String pinnedAddress, String host) throws IOException {
+        if (!pinnedHost || !pinnedAddress) throw new IOException("No vetted address to connect to.")
+        if (host != null && !host.equalsIgnoreCase(pinnedHost)) {
+            throw new IOException("Refusing to connect to ${host}: the vetted host is ${pinnedHost}.".toString())
         }
-        return pin.address as InetAddress
+        return InetAddress.getByName(pinnedAddress)
     }
 }

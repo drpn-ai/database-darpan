@@ -1,5 +1,7 @@
 package darpan.database
 
+import com.mysql.cj.conf.DefaultPropertySet
+import com.mysql.cj.conf.PropertySet
 import org.junit.jupiter.api.Test
 
 import java.sql.Connection
@@ -38,8 +40,11 @@ class VettedConnectionTests {
             assertEquals(["db.rebind.example"], r.asked, "${dialect}: resolved once")
             assertEquals(InetAddress.getByName("203.0.113.10"), target.address, dialect)
             assertTrue((target.url as String).contains("//db.rebind.example:"), "${dialect}: TLS verifies the name: ${target.url}")
-            assertEquals(dialect == "MYSQL" ? PinnedMysqlSocketFactory.name : PinnedPgSocketFactory.name,
-                    (target.get("driverProperties") as Properties).getProperty("socketFactory"), dialect)
+            Properties driver = target.get("driverProperties") as Properties
+            assertEquals(dialect == "MYSQL" ? PinnedMysqlSocketFactory.name : PinnedPgSocketFactory.name, driver.getProperty("socketFactory"), dialect)
+            // OC230: the pin travels in the connection's own properties, which the driver hands every socket factory it makes
+            assertEquals("db.rebind.example", driver.getProperty(VettedConnection.PIN_HOST), dialect)
+            assertEquals("203.0.113.10", driver.getProperty(VettedConnection.PIN_ADDRESS), dialect)
         }
     }
 
@@ -59,18 +64,19 @@ class VettedConnectionTests {
         }
     }
 
+    private static Properties pinned(String host, String address) {
+        Properties p = new Properties()
+        p.setProperty(VettedConnection.PIN_HOST, host)
+        p.setProperty(VettedConnection.PIN_ADDRESS, address)
+        return p
+    }
+
     /** The Postgres socket connects to the pinned address whatever name the driver hands it. */
     @Test
     void thePinnedPostgresSocketConnectsToThePinNotTheName() {
         ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         try {
-            VettedConnection.PIN.set([host: "db.rebind.example", address: InetAddress.getByName("127.0.0.1")])
-            PinnedPgSocketFactory factory
-            try {
-                factory = new PinnedPgSocketFactory()
-            } finally {
-                VettedConnection.PIN.remove()
-            }
+            PinnedPgSocketFactory factory = new PinnedPgSocketFactory(pinned("db.rebind.example", "127.0.0.1"))
             Socket s = factory.createSocket()
             s.connect(InetSocketAddress.createUnresolved("db.rebind.example", server.localPort), 2000)
             assertTrue(s.connected)
@@ -85,8 +91,44 @@ class VettedConnectionTests {
 
     @Test
     void aFactoryMadeWithNoPinRefusesToConnect() {
-        assertThrows(IOException, { new PinnedPgSocketFactory().createSocket().connect(new InetSocketAddress("127.0.0.1", 1), 500) }
+        assertThrows(IOException, { new PinnedPgSocketFactory(new Properties()).createSocket().connect(new InetSocketAddress("127.0.0.1", 1), 500) }
                 as org.junit.jupiter.api.function.Executable)
+        PropertySet none = new DefaultPropertySet()
+        none.initializeProperties(new Properties())
+        assertThrows(IOException, { new PinnedMysqlSocketFactory().connect("127.0.0.1", 1, none, 500) } as org.junit.jupiter.api.function.Executable)
+    }
+
+    /**
+     * DAR-OPS-029 OC230 (GAP-19). Connector/J cancels a timed-out query (preview 30 s, probe 10 s) by opening a second
+     * session on its own timer thread (CancelQueryTaskImpl), with a new socket factory and the connection's PropertySet.
+     * The pin was a thread-local of the opening thread, so that factory had none, refused to connect, and KILL QUERY was
+     * never sent: the query ran on in the client's database. The factory now reads the pin from the PropertySet.
+     */
+    @Test
+    void theMysqlCancelSessionConnectsToThePinFromItsOwnThread() {
+        ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
+        try {
+            PropertySet pset = new DefaultPropertySet()
+            pset.initializeProperties(pinned("db.rebind.example", "127.0.0.1"))
+            List<Object> outcome = []
+            Thread cancelThread = new Thread({
+                try {
+                    Socket s = new PinnedMysqlSocketFactory().connect("db.rebind.example", server.localPort, pset, 2000) as Socket
+                    outcome << s.connected
+                    s.close()
+                    new PinnedMysqlSocketFactory().connect("other.example", server.localPort, pset, 2000)
+                    outcome << "connected to a name it was not pinned for"
+                } catch (IOException e) {
+                    outcome << e
+                }
+            } as Runnable)
+            cancelThread.start()
+            cancelThread.join(10000)
+            assertEquals(true, outcome[0], "the cancel thread's factory connects to the pinned address: ${outcome}")
+            assertTrue(outcome[1] instanceof IOException, "a name it was not pinned for is refused: ${outcome}")
+        } finally {
+            server.close()
+        }
     }
 
     /**

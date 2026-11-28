@@ -55,6 +55,7 @@ The SELECT check is defence in depth. The primary fence is the connection plus t
 
 - The host is resolved when a config is saved and again when a connection is built. A host that resolves to loopback, link-local, private, wildcard, multicast, or the cloud metadata address is rejected, as is a host that does not resolve. The JVM property `database_source_allow_private_hosts=true` lifts this (used by the integration tests).
 - `requireTls=Y` requires TLS (MySQL `sslMode=REQUIRED`, PostgreSQL `sslmode=require`, Db2 `sslConnection=true`). With `N`, MySQL and PostgreSQL prefer TLS but allow plain connections, and Db2 connects without TLS.
+- Db2 automatic client reroute is off (`maxRetriesForClientReroute=0` and the affinity, seamless-failover and alternate-list switches), so Darpan never follows an alternate server the database names.
 - MySQL reads stream with a cursor fetch; all dialects use a fetch size of 1000.
 - `queryTimeoutSeconds` bounds each statement.
 - Exceeding `maxRows` FAILS the extraction with zero rows. It never truncates. Narrow the window or raise `maxRows`.

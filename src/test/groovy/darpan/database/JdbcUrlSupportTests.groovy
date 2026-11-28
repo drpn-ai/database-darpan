@@ -48,6 +48,24 @@ class JdbcUrlSupportTests {
         assertEquals("10", p.getProperty("loginTimeout"))
         assertEquals("darpan_ro", p.getProperty("user"))
     }
+    /**
+     * DAR-OPS-029 OC230. JCC's automatic client reroute connects to whatever alternate server the database names in its
+     * connect reply, on a later communication failure: a hostile Db2 server could send Darpan to an internal host that was
+     * never vetted. Every reroute switch is off, with or without TLS (a tenant-supplied CA signs any name).
+     */
+    @Test void db2ClientRerouteIsOff() {
+        [base("DB2"), base("DB2") + [requireTls: "N"]].each { Map config ->
+            Properties p = JdbcUrlSupport.connectionProperties(config)
+            assertEquals("0", p.getProperty("maxRetriesForClientReroute"))
+            assertEquals("0", p.getProperty("retryIntervalForClientReroute"))
+            assertEquals("2", p.getProperty("enableClientAffinitiesList"))       // DB2BaseDataSource.NO
+            assertEquals("2", p.getProperty("enableSeamlessFailover"))
+            assertEquals("2", p.getProperty("enableAlternateServerListFirstConnect"))
+            assertEquals("false", p.getProperty("enableSysplexWLB"))
+            assertNull(p.getProperty("clientRerouteAlternateServerName"))
+            assertNull(p.getProperty("clientRerouteAlternatePortNumber"))
+        }
+    }
     @Test void tlsOffMapsPerDialect() {
         assertEquals("PREFERRED", JdbcUrlSupport.connectionProperties(base("MYSQL") + [requireTls: "N"]).getProperty("sslMode"))
         assertEquals("prefer", JdbcUrlSupport.connectionProperties(base("POSTGRES") + [requireTls: "N"]).getProperty("sslmode"))
