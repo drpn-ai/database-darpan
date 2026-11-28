@@ -3,13 +3,13 @@ package darpan.database
 /** Server-side JDBC URL/property builder — the single home for all dialect knowledge. Raw URLs are
  * never accepted from users because URL parameters can enable dangerous driver features
  * (allowLoadLocalInfile, autoDeserialize, ...). */
+import darpan.facade.common.OutboundHttpPolicy
+
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.util.function.Function
 
 class JdbcUrlSupport {
-
-    /** Cloud instance-metadata address. Reachable from many hosts and never a legitimate DB. */
-    private static final String METADATA_ADDRESS = "169.254.169.254"
     private static final def HOST_PATTERN = ~/^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$/
     private static final def DB_PATTERN = ~/^[A-Za-z0-9_$-]+$/
     private static final Map<String, Map> DIALECTS = [
@@ -33,25 +33,19 @@ class JdbcUrlSupport {
     }
 
     /**
-     * Reject hosts that resolve to non-routable space. Without this, a tenant-supplied host turns
-     * the Darpan server into an internal port scanner: connect latency and error text alone reveal
-     * what is listening. Fails CLOSED on an unresolvable host — an unknown host is not a safe host.
+     * The host's addresses, resolved once by lookup, when every one is routable; else IllegalArgumentException. Without
+     * this a tenant-supplied host turns the Darpan server into an internal port scanner (connect latency and error text
+     * reveal what is listening). The address rules are OutboundHttpPolicy's (OC201): RFC1918, IPv6 unique-local, CGNAT,
+     * 0/8, 240/4, IPv4-in-IPv6, metadata, loopback, link-local. Fails CLOSED on an unresolvable host. A connection goes to
+     * the returned address (VettedConnection), never to a second lookup. Empty when private hosts are allowed.
      */
-    static void assertHostAllowed(String host, boolean allowPrivateHosts) {
-        if (allowPrivateHosts) return
-        InetAddress[] resolved
+    static List<InetAddress> assertHostAllowed(String host, boolean allowPrivateHosts, Function<String, InetAddress[]> lookup = VettedConnection.DNS) {
+        if (allowPrivateHosts) return []
         try {
-            resolved = InetAddress.getAllByName(host)
-        } catch (UnknownHostException ignored) {
-            throw new IllegalArgumentException("Cannot resolve host '${host}'.")
-        }
-        for (InetAddress address : resolved) {
-            if (address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isSiteLocalAddress()
-                    || address.isAnyLocalAddress() || address.isMulticastAddress()
-                    || METADATA_ADDRESS == address.hostAddress) {
-                throw new IllegalArgumentException("Host '${host}' resolves to a non-routable or internal " +
-                        "address (${address.hostAddress}) and cannot be used as a database source.")
-            }
+            return OutboundHttpPolicy.resolveVetted(host, lookup)
+        } catch (UnknownHostException e) {
+            if (e.message?.endsWith("did not resolve.")) throw new IllegalArgumentException("Cannot resolve host '${host}'.".toString())
+            throw new IllegalArgumentException("Host '${host}' is non-routable or internal and cannot be used as a database source (${e.message}).".toString())
         }
     }
 

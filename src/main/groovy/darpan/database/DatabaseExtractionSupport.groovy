@@ -4,7 +4,6 @@ import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 
 import java.sql.Connection
-import java.sql.DriverManager
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.ResultSetMetaData
@@ -86,9 +85,7 @@ class DatabaseExtractionSupport {
      * (previewDatabaseQuery.groovy) so both read paths are equally hardened — neither may open a raw
      * DriverManager connection and skip a step of this fence. */
     static Connection openReadOnlyConnection(Map config) {
-        Connection conn = DriverManager.getConnection(JdbcUrlSupport.buildUrl(config),
-                JdbcUrlSupport.connectionProperties(config))
-        return fenceReadOnly(conn, JdbcUrlSupport.dialectOf(config))
+        return fenceReadOnly(VettedConnection.open(config), JdbcUrlSupport.dialectOf(config))
     }
 
     /** The read-only fence on an open connection: setReadOnly(true), setAutoCommit(false), then the dialect's session statements. */
@@ -110,7 +107,7 @@ class DatabaseExtractionSupport {
 
     /**
      * Connection diagnostics for probe#DatabaseConnection: the rows test#SourceConnection shows (Address, Connection, Read
-     * access) and ok. connect(url, properties) opens the connection (DriverManager in production). Never throws.
+     * access) and ok. connect(config) opens the connection (VettedConnection.open in production). Never throws.
      */
     static Map probeChecks(Map config, Closure<Connection> connect) {
         List checks = []
@@ -126,7 +123,7 @@ class DatabaseExtractionSupport {
             Connection conn = null
             java.sql.Statement stmt = null
             try {
-                conn = connect.call(url, JdbcUrlSupport.connectionProperties(config))
+                conn = connect.call(config)
                 checks << [name: "Connection", status: "PASS", detail: "Connected."]
                 stmt = conn.createStatement()
                 stmt.setQueryTimeout(PROBE_QUERY_TIMEOUT_SECONDS)

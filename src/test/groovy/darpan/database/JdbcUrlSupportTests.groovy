@@ -116,4 +116,17 @@ class JdbcUrlSupportTests {
         assertThrows(IllegalArgumentException) { JdbcUrlSupport.buildUrl(cfg, false) }
         assertEquals("jdbc:mysql://127.0.0.1:3306/orders", JdbcUrlSupport.buildUrl(cfg, true))
     }
+
+    /**
+     * DAR-OPS-029 S43 OC201. IPv6 unique-local space (fc00::/7) is internal too: it holds AWS's IPv6 instance-metadata
+     * endpoint fd00:ec2::254, and Java's isSiteLocalAddress covers only the old fec0::/10. Loopback, link-local and an
+     * IPv4-mapped private address are refused the same way; a public IPv6 address is not.
+     */
+    @Test void internalIpv6AddressesAreRefused() {
+        ["fd00:ec2::254", "fc00::1", "fdff:ffff::1", "::1", "fe80::1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "::ffff:127.0.0.1"].each { String host ->
+            assertThrows(IllegalArgumentException, { JdbcUrlSupport.assertHostAllowed(host, false) } as org.junit.jupiter.api.function.Executable, host)
+        }
+        JdbcUrlSupport.assertHostAllowed("2600:1f18::1", false)
+        JdbcUrlSupport.assertHostAllowed("203.0.113.10", false)
+    }
 }

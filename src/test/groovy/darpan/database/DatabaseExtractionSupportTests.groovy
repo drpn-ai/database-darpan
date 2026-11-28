@@ -179,7 +179,7 @@ class DatabaseExtractionSupportTests {
     void probeReadsDb2WithItsOwnTestQuery() {
         Map fake = fakeConnection(["SELECT 1"])
         Map out = DatabaseExtractionSupport.probeChecks([dialect: "DB2", host: "203.0.113.10", databaseName: "orders",
-                username: "ro", password: "pw", requireTls: "N"]) { String url, Properties p -> fake.connection as Connection }
+                username: "ro", password: "pw", requireTls: "N"]) { Map c -> fake.connection as Connection }
         assertEquals(true, out.ok, out.toString())
         assertEquals(["Address", "Connection", "Read access"], out.checks*.name)
         assertEquals(["SELECT 1 FROM SYSIBM.SYSDUMMY1"], fake.seen.executed)

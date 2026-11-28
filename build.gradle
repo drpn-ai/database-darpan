@@ -59,6 +59,10 @@ dependencies {
     implementation project(':framework')
     implementation project(':runtime:component:darpan')
     implementation 'org.postgresql:postgresql:42.7.15' // BSD-2; CVE-2026-42198, CVE-2026-54291 fixed (DAR-OPS-015); darpan ships the jar
+    // OC201: PinnedMysqlSocketFactory extends Connector/J's StandardSocketFactory. darpan ships the driver (runtimeOnly there),
+    // so it is compile-only here and never copied into lib/.
+    compileOnly 'com.mysql:mysql-connector-j:26.10.0'
+    testCompileOnly 'com.mysql:mysql-connector-j:26.10.0'
     implementation files(stripDb2DriverLz4)            // the driver minus net/jpountz/**; copied into lib/ (DAR-BE-191)
 
     testImplementation 'org.junit.jupiter:junit-jupiter-api:5.9.2'

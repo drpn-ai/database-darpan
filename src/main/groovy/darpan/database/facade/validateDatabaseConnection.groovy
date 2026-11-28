@@ -1,8 +1,9 @@
 import darpan.database.JdbcUrlSupport
 import darpan.facade.common.TenantAccessSupport
 
+import darpan.database.VettedConnection
+
 import java.sql.Connection
-import java.sql.DriverManager
 
 // OC200: connecting with a saved credential, or with credentials the caller types, takes run access, as the saves do.
 if (!TenantAccessSupport.canRunActiveTenantReconciliation(ec)) {
@@ -27,8 +28,7 @@ if (databaseSourceConfigId) {
 
 Connection conn = null
 try {
-    conn = DriverManager.getConnection(JdbcUrlSupport.buildUrl(config),
-            JdbcUrlSupport.connectionProperties(config))
+    conn = VettedConnection.open(config)
     def st = conn.createStatement()
     try {
         st.setQueryTimeout(10)

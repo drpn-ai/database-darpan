@@ -1,7 +1,7 @@
 import darpan.database.DatabaseExtractionSupport
 import darpan.facade.common.TenantAccessSupport
 
-import java.sql.DriverManager
+import darpan.database.VettedConnection
 
 // Diagnostics only. Deliberately never calls ec.message.addError: test#SourceConnection renders
 // these rows into the connection-diagnostics popup, and a rejected credential is a normal result
@@ -15,9 +15,7 @@ TenantAccessSupport.requireTenantRecordAccess(ec, configRow,
         "Database source config ${databaseSourceConfigId} not found.")
 
 if (!ec.message.hasError() && configRow != null) {
-    Map probe = DatabaseExtractionSupport.probeChecks(configRow.getMap()) { String url, Properties properties ->
-        DriverManager.getConnection(url, properties)
-    }
+    Map probe = DatabaseExtractionSupport.probeChecks(configRow.getMap()) { Map config -> VettedConnection.open(config) }
     ok = probe.ok == true
     checks = probe.checks as List
 }
