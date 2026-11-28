@@ -14,6 +14,13 @@ class SqlSelectValidator {
             "GRANT", "REVOKE", "CALL", "EXECUTE", "HANDLER", "LOAD", "OUTFILE", "DUMPFILE",
             "LOCK", "UNLOCK", "SET", "USE", "KILL", "SHUTDOWN", "INTO", "COPY", "DO"
     ] as Set
+    /** OC229: functions with an effect outside the read (another session, the server's files, a remote database, a setting). */
+    private static final Set<String> DENIED_FUNCTIONS = [
+            "DBLINK", "DBLINK_EXEC", "DBLINK_CONNECT", "DBLINK_CONNECT_U", "DBLINK_SEND_QUERY", "PG_TERMINATE_BACKEND",
+            "PG_CANCEL_BACKEND", "LO_IMPORT", "LO_EXPORT", "PG_READ_FILE", "PG_READ_BINARY_FILE", "PG_LS_DIR", "PG_STAT_FILE",
+            "PG_RELOAD_CONF", "PG_ROTATE_LOGFILE", "SET_CONFIG", "LOAD_FILE", "SYS_EXEC", "SYS_EVAL"
+    ] as Set
+    private static final String ONE_STATEMENT = "Only a single statement is allowed (no semicolons)."
     private static final Set<String> ALLOWED_PLACEHOLDERS = ["windowStart", "windowEnd"] as Set
     private static final Pattern NAMED_PLACEHOLDER = Pattern.compile(/:([A-Za-z_][A-Za-z0-9_]*)/)
 
@@ -29,6 +36,11 @@ class SqlSelectValidator {
      * Unterminated string literals and unterminated block comments fail CLOSED: an explicit error is
      * pushed and the scan keeps going through the body (never silently swallowing the tail), so the
      * returned error list is guaranteed non-empty regardless of what the fallthrough content contains.
+     *
+     * OC229: the scan does not know the dialect, so wherever MySQL, Postgres and Db2 read the text differently it refuses
+     * instead of guessing: # (MySQL comment, Postgres XOR) and $ (Postgres dollar quote) outside a literal; -- not followed
+     * by a space (MySQL reads --1 as minus minus 1); a block comment inside a block comment (Postgres nests them); a
+     * `name` holding a quote or comment mark (a MySQL identifier, Postgres operators); a semicolon even inside a comment.
      */
     private static Map stripLiteralsAndComments(String raw) {
         StringBuilder out = new StringBuilder()
@@ -93,13 +105,29 @@ class SqlSelectValidator {
                     i += 1
                 }
             } else if (c == ('-' as char) && i + 1 < n && raw.charAt(i + 1) == ('-' as char)) {
-                int nl = raw.indexOf('\n', i)
+                if (i + 2 < n && !Character.isWhitespace(raw.charAt(i + 2))) {
+                    errors << "Write -- followed by a space to start a comment."
+                    out.append(c)   // fail closed: scan on as live SQL
+                    i += 1
+                } else {
+                    int nl = raw.indexOf('\n', i)
+                    int end = (nl < 0) ? n : nl
+                    if (raw.substring(i, end).contains(";")) errors << ONE_STATEMENT
+                    out.append(' ')
+                    i = end
+                }
+            } else if (c == ('#' as char) || c == ('$' as char)) {
+                errors << "'${c}' is not allowed outside a quoted string or name.".toString()
                 out.append(' ')
-                i = (nl < 0) ? n : nl
-            } else if (c == ('#' as char)) {
-                int nl = raw.indexOf('\n', i)
-                out.append(' ')
-                i = (nl < 0) ? n : nl
+                i += 1
+            } else if (c == ('`' as char)) {
+                int close = raw.indexOf('`', i + 1)
+                String name = close < 0 ? "" : raw.substring(i + 1, close)
+                if (name.contains("'") || name.contains('"') || name.contains("--") || name.contains("/*")) {
+                    errors << "A `quoted` name may not hold a quote or a comment mark."
+                }
+                out.append(c)   // scanned on as live SQL, as Postgres reads it
+                i += 1
             } else if (c == ('/' as char) && i + 1 < n && raw.charAt(i + 1) == ('*' as char)) {
                 if (i + 2 < n && raw.charAt(i + 2) == ('!' as char)) {
                     errors << "Executable comments (/*! ... */) are not allowed."
@@ -115,6 +143,9 @@ class SqlSelectValidator {
                         out.append(c)
                         i += 1
                     } else {
+                        String body = raw.substring(i + 2, end)
+                        if (body.contains("/*")) errors << "A comment inside a comment is not allowed."
+                        if (body.contains(";")) errors << ONE_STATEMENT
                         out.append(' ')
                         i = end + 2
                     }
@@ -130,7 +161,7 @@ class SqlSelectValidator {
 
     /**
      * Returns the [start, end) character spans of `raw` that fall inside a string literal or comment
-     * (single/double-quoted literal, --, #, or /* ... *&#47;), using the same left-to-right precedence
+     * (single/double-quoted literal, --, or /* ... *&#47;), using the same left-to-right precedence
      * as stripLiteralsAndComments (whichever construct opens first wins). Shared with
      * DatabaseExtractionSupport.prepareStatementSql so a :windowStart/:windowEnd token that appears
      * inside one of these regions is never mistaken for a real bind placeholder — it is text data, not
@@ -170,11 +201,6 @@ class SqlSelectValidator {
                 int end = (nl < 0) ? n : nl
                 spans << ([i, end] as int[])
                 i = end
-            } else if (c == ('#' as char)) {
-                int nl = raw.indexOf('\n', i)
-                int end = (nl < 0) ? n : nl
-                spans << ([i, end] as int[])
-                i = end
             } else if (c == ('/' as char) && i + 1 < n && raw.charAt(i + 1) == ('*' as char)) {
                 int close = raw.indexOf("*/", i + 2)
                 int end = (close < 0) ? n : close + 2
@@ -200,7 +226,7 @@ class SqlSelectValidator {
             errors << "SQL contains no statement."
             return errors.unique()
         }
-        if (stripped.contains(";")) errors << "Only a single statement is allowed (no semicolons)."
+        if (stripped.contains(";")) errors << ONE_STATEMENT
         if (stripped.contains("@")) errors << "User variables (@...) are not allowed."
 
         String firstWord = (stripped =~ /^\s*([A-Za-z]+)/).with { Matcher m -> m.find() ? m.group(1).toUpperCase() : "" }
@@ -208,6 +234,7 @@ class SqlSelectValidator {
 
         for (String token : stripped.toUpperCase().split(/[^A-Z0-9_]+/)) {
             if (token in DENIED_TOKENS) errors << "Keyword '${token}' is not allowed in extraction SQL."
+            if (token in DENIED_FUNCTIONS) errors << "Function '${token}' is not allowed in extraction SQL."
         }
         if (stripped.toUpperCase() =~ /FOR\s+(UPDATE|SHARE)/) errors << "FOR UPDATE / FOR SHARE is not allowed."
         if (stripped.toUpperCase() =~ /LOCK\s+IN\s+SHARE\s+MODE/) errors << "LOCK IN SHARE MODE is not allowed."

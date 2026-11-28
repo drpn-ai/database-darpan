@@ -49,7 +49,7 @@ The SELECT check is defence in depth. The primary fence is the connection plus t
 
 1. Deployment requirement: the Darpan database user has SELECT-only grants.
 2. Every connection is opened with `setReadOnly(true)` and autocommit off. MySQL and PostgreSQL also run a session-level read-only statement. PostgreSQL adds `readOnlyMode=always`. Db2 relies on the grant plus `setReadOnly`.
-3. `SqlSelectValidator` accepts a single `SELECT` (or `WITH … SELECT`). It rejects write and session keywords outside literals and comments, MySQL executable comments, unterminated literals or comments, and any placeholder other than `:windowStart` / `:windowEnd`.
+3. `SqlSelectValidator` accepts a single `SELECT` (or `WITH … SELECT`). It rejects write and session keywords outside literals and comments, functions with side effects (`dblink_exec`, `pg_terminate_backend`, `pg_read_file`, `lo_export`, `set_config`, `load_file` and the like), MySQL executable comments, unterminated literals or comments, and any placeholder other than `:windowStart` / `:windowEnd`. Where MySQL, PostgreSQL and Db2 read text differently it refuses rather than guess: `#` or `$` outside a quoted string or name, `--` not followed by a space, a comment inside a comment, a backtick name holding a quote or comment mark, and a semicolon anywhere outside a string.
 
 ## Limits
 

@@ -80,4 +80,42 @@ class SqlSelectValidatorTests {
         }
         assertEquals([], SqlSelectValidator.validate("SELECT 'it''s' AS x, 'C:\\path' AS p"))
     }
+
+    /**
+     * DAR-OPS-029 OC229 (GAP-18). The validator lexed every dialect one way, so text it read as a comment or a string was
+     * live SQL to the database: # is XOR on Postgres (and MySQL's line comment), $tag$ opens a Postgres string, MySQL reads
+     * --x as minus minus x, Postgres nests block comments, and a MySQL `name` can hold a quote. Each is refused.
+     */
+    @Test void sqlThatADatabaseReadsDifferentlyFromTheValidatorIsRefused() {
+        [
+                "SELECT 1 # 1; COMMIT; BEGIN READ WRITE; DELETE FROM orders; COMMIT",   // Postgres: # is XOR, the rest runs
+                "SELECT \$\$'\$\$ AS a; DELETE FROM t; SELECT \$\$'\$\$",                 // Postgres dollar quotes
+                "SELECT \$x\$ ' \$x\$ AS a FROM t WHERE '' = ''",
+                "SELECT 1--1 INTO OUTFILE '/x'",                                        // MySQL: --1 is minus minus 1
+                "SELECT 1 /* /* */ ' */ ; DELETE FROM t; SELECT 1 /* ' */",           // Postgres nests block comments
+                "SELECT `'` FROM t INTO OUTFILE '/x' WHERE `'` = 1",                    // MySQL: a quote inside a `name`
+                "SELECT 1 -- ;\nFROM t",                                               // a semicolon, even in a comment
+                "SELECT 1 /* ; */ FROM t",
+        ].each { String sql -> assertFalse(ok(sql), "${sql}: ${SqlSelectValidator.validate(sql)}") }
+    }
+
+    /** OC229: functions with side effects outside the read are refused even inside a SELECT. */
+    @Test void sideEffectFunctionsAreRefused() {
+        ["SELECT dblink_exec('host=x', 'DELETE FROM t')", "SELECT pg_terminate_backend(42)", "SELECT pg_cancel_backend(42)",
+         "SELECT lo_import('/etc/passwd')", "SELECT lo_export(1, '/tmp/x')", "SELECT pg_read_file('/etc/passwd')",
+         "SELECT set_config('default_transaction_read_only', 'off', false)", "SELECT load_file('/etc/passwd')"].each { String sql ->
+            assertFalse(ok(sql), sql)
+        }
+    }
+
+    /** OC229: what the stricter lexing still accepts. */
+    @Test void ordinarySqlStillValidates() {
+        ["SELECT id FROM orders -- the open ones\nWHERE status = 'OPEN'",
+         "SELECT id /* note */ FROM orders",
+         "SELECT id FROM orders WHERE note = '# \$1 ; -- /*'",
+         "SELECT \"ORD#\" FROM orders",
+         "SELECT `order id` FROM orders",
+         "SELECT total - -1 FROM orders",
+         "SELECT id FROM orders --"].each { String sql -> assertEquals([], SqlSelectValidator.validate(sql), sql) }
+    }
 }
