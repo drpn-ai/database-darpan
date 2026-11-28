@@ -2,6 +2,7 @@ package darpan.database
 
 import org.junit.jupiter.api.Test
 
+import java.sql.Connection
 import java.util.function.Function
 
 import static org.junit.jupiter.api.Assertions.assertEquals
@@ -86,5 +87,25 @@ class VettedConnectionTests {
     void aFactoryMadeWithNoPinRefusesToConnect() {
         assertThrows(IOException, { new PinnedPgSocketFactory().createSocket().connect(new InetSocketAddress("127.0.0.1", 1), 500) }
                 as org.junit.jupiter.api.function.Executable)
+    }
+
+    /**
+     * DAR-OPS-029 S43 OC226. Db2 with TLS is the one connection not pinned to its vetted address (JCC has no socket-factory
+     * hook), so a rebound name could still reach an internal port. The driver's connect error would say what answered there,
+     * so the tenant sees only that the TLS connection failed; the raw text goes to the server log. Pinned connections keep it.
+     */
+    @Test
+    void aDb2TlsConnectFailureNamesOnlyTheHostAndPort() {
+        Closure<Connection> refused = { String url, Properties p ->
+            throw new java.sql.SQLException("[jcc][t4][2043][11550] A communication error: Connection refused 10.0.0.7:50000")
+        }
+        Map db2 = [dialect: "DB2", host: "203.0.113.10", databaseName: "orders", username: "ro", password: "pw"]
+        def e = assertThrows(java.sql.SQLException, { VettedConnection.open(db2 + [requireTls: "Y", caCertPem: null], refused) } as org.junit.jupiter.api.function.Executable)
+        assertEquals("Could not connect to 203.0.113.10:50000 over TLS.", e.message)
+        e = assertThrows(java.sql.SQLException, { VettedConnection.open(db2 + [requireTls: "N"], refused) } as org.junit.jupiter.api.function.Executable)
+        assertTrue(e.message.contains("Connection refused"), "a pinned Db2 connection keeps the driver's text: ${e.message}")
+        Map pg = [dialect: "POSTGRES", host: "203.0.113.10", databaseName: "orders", username: "ro", password: "pw", requireTls: "N"]
+        e = assertThrows(java.sql.SQLException, { VettedConnection.open(pg, refused) } as org.junit.jupiter.api.function.Executable)
+        assertTrue(e.message.contains("Connection refused"), e.message)
     }
 }

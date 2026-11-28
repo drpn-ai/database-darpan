@@ -18,6 +18,9 @@ class JdbcUrlSupport {
             DB2     : [prefix: "jdbc:db2://", defaultPort: 50000L],
     ]
 
+    /** The dialect's default port (3306 / 5432 / 50000). */
+    static long defaultPort(String dialect) { return DIALECTS[requireDialect(dialect)].defaultPort as long }
+
     static String dialectOf(Map config) {
         String d = (config.dialect ?: "MYSQL").toString().trim().toUpperCase()
         if (!DIALECTS.containsKey(d)) throw new IllegalArgumentException("Unsupported dialect '${d}' (supported: ${DIALECTS.keySet().join(', ')})")

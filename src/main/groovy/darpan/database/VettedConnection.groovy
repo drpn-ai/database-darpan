@@ -1,6 +1,9 @@
 package darpan.database
 
+import darpan.common.SecretRedactor
 import darpan.facade.common.OutboundHttpPolicy
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 
 import java.sql.Connection
 import java.sql.DriverManager
@@ -24,6 +27,8 @@ import java.util.function.Function
  * and pinning, as before.
  */
 class VettedConnection {
+    private static final Logger logger = LoggerFactory.getLogger(VettedConnection)
+
     /** The vetted [host, address] for the connection being opened on this thread; read by the pinned socket factories. */
     static final ThreadLocal<Map> PIN = new ThreadLocal<Map>()
 
@@ -52,15 +57,26 @@ class VettedConnection {
                 if (!tls) url = url.replaceFirst("//" + java.util.regex.Pattern.quote(host) + ":", "//" + literal(address) + ":")
                 break
         }
-        return [url: url, driverProperties: properties, address: address, host: host]
+        boolean unpinned = dialect == "DB2" && tls
+        String endpoint = "${host}:${(config.port ?: JdbcUrlSupport.defaultPort(dialect)) as long}".toString()
+        return [url: url, driverProperties: properties, address: address, host: host, unpinned: unpinned, endpoint: endpoint]
     }
 
-    /** DriverManager.getConnection to target(config): the vetted address is pinned for this thread while the driver connects. */
-    static Connection open(Map config) {
+    /** The driver's own connect: DriverManager.getConnection(url, properties). */
+    static final Closure<Connection> DRIVER = { String url, Properties properties -> DriverManager.getConnection(url, properties) }
+
+    /** connect(url, properties) to target(config), DRIVER in production: the vetted address is pinned for this thread while the driver connects. */
+    static Connection open(Map config, Closure<Connection> connect = DRIVER) {
         Map t = target(config)
         if (t.address != null) PIN.set([host: t.host, address: t.address])
         try {
-            return DriverManager.getConnection(t.url as String, t.get("driverProperties") as Properties)
+            return connect.call(t.url as String, t.get("driverProperties") as Properties)
+        } catch (java.sql.SQLException e) {
+            if (!t.unpinned) throw e
+            // OC226: Db2 with TLS is not pinned, so the driver's connect error could say what answered at a rebound internal
+            // address. The tenant sees the host and port only; the redacted driver text goes to the log (the alerts digest).
+            logger.warn("Db2 TLS connection to {} failed: {}", t.endpoint, SecretRedactor.redact(e.message ?: e.class.simpleName))
+            throw new java.sql.SQLException("Could not connect to ${t.endpoint} over TLS.".toString(), (String) e.SQLState)
         } finally {
             PIN.remove()
         }
