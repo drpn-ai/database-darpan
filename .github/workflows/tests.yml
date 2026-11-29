@@ -28,6 +28,41 @@ jobs:
     name: database-darpan test suite (JDK 21, H2)
     runs-on: ubuntu-latest
     timeout-minutes: 15   # about twice the first run's cold-cache time (DAR-OPS-030, 2026-11-29)
+
+    # Live databases for the env-gated tests (MySqlIntegrationTests, PostgresIntegrationTests and the two live
+    # DatabaseFacadeServiceSmokeTests), which skip without them. Each test creates and seeds its own tables, so an empty
+    # database is all they need. mysql:8.4 mirrors darpan's ci.yml (the production server version); postgres:16 is the
+    # version the tests document. The credentials are each container's own throwaway superuser: they live only for the
+    # job, are reachable only from this runner, and grant nothing anywhere else. The health checks hold the steps until
+    # each server accepts connections, so a half-booted server never reads as a test failure.
+    # Db2IntegrationTests stays skipped here: see the DARPAN_DB2_TEST_HOST note on the test step.
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: darpan_ci_root
+          MYSQL_DATABASE: recon_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --host=127.0.0.1 --user=root --password=darpan_ci_root"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+          --health-start-period=30s
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: darpan_ci_root
+          POSTGRES_DB: recon_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready --host=127.0.0.1 --username=postgres --dbname=recon_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
     steps:
       - name: Check out database-darpan (code under test)
         uses: actions/checkout@v5
@@ -76,8 +111,17 @@ jobs:
         working-directory: darpan-backend
         run: ./gradlew --no-daemon --console=plain :runtime:component:moqui-gql:jar :runtime:component:moqui-rules:jar :runtime:component:moqui-jexl:jar load
 
-      - name: Run database-darpan test suite
+      # The live tests read these (see each class's config()); the test JVM inherits the step's environment.
+      # DARPAN_DB2_TEST_HOST is left unset on purpose: no Db2 service yet, so Db2IntegrationTests skips by name.
+      - name: Run database-darpan test suite (with live MySQL and Postgres)
         working-directory: darpan-backend
+        env:
+          DARPAN_MYSQL_TEST_HOST: 127.0.0.1
+          DARPAN_MYSQL_TEST_PORT: '3306'
+          DARPAN_MYSQL_TEST_PASSWORD: darpan_ci_root
+          DARPAN_PG_TEST_HOST: 127.0.0.1
+          DARPAN_PG_TEST_PORT: '5432'
+          DARPAN_PG_TEST_PASSWORD: darpan_ci_root
         run: ./gradlew --no-daemon --console=plain :runtime:component:database-darpan:test
 
       # Gradle prints nothing for a passing test here, and a Test task that matched no test still passes. This prints what

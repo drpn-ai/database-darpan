@@ -239,46 +239,67 @@ class DatabaseFacadeServiceSmokeTests {
     @Test
     @EnabledIfEnvironmentVariable(named = "DARPAN_PG_TEST_HOST", matches = ".+")
     void previewQueryAgainstLivePostgresAppliesReadOnlyFenceAndReturnsRows() {
-        // Fix 1 (defense-in-depth): previewDatabaseQuery.groovy now opens its connection through the
-        // same DatabaseExtractionSupport.openReadOnlyConnection fence (setReadOnly + setAutoCommit(false)
-        // + dialect readOnlySessionStatements) that extraction uses. This proves the hardened preview
-        // path still returns correct rows end-to-end against a real Postgres backing store.
-        Map cfg = [dialect: "POSTGRES", host: System.getenv("DARPAN_PG_TEST_HOST"),
-                   port: (System.getenv("DARPAN_PG_TEST_PORT") ?: "15432") as Long,
-                   databaseName: "recon_test", username: "postgres",
-                   password: System.getenv("DARPAN_PG_TEST_PASSWORD") ?: "test", requireTls: "N"]
-        def setup = DriverManager.getConnection(JdbcUrlSupport.buildUrl(cfg), JdbcUrlSupport.connectionProperties(cfg))
-        setup.createStatement().execute("DROP TABLE IF EXISTS orders")
-        setup.createStatement().execute("CREATE TABLE orders (id INT PRIMARY KEY, total DECIMAL(10,2), updated_at TIMESTAMP)")
-        setup.createStatement().execute("INSERT INTO orders VALUES (1, 10.5, '2026-07-01 10:00:00'), (2, 20.0, '2026-07-02 10:00:00')")
-        setup.close()
+        withPrivateHostsAllowed {
+            // Fix 1 (defense-in-depth): previewDatabaseQuery.groovy now opens its connection through the
+            // same DatabaseExtractionSupport.openReadOnlyConnection fence (setReadOnly + setAutoCommit(false)
+            // + dialect readOnlySessionStatements) that extraction uses. This proves the hardened preview
+            // path still returns correct rows end-to-end against a real Postgres backing store.
+            Map cfg = [dialect: "POSTGRES", host: System.getenv("DARPAN_PG_TEST_HOST"),
+                       port: (System.getenv("DARPAN_PG_TEST_PORT") ?: "15432") as Long,
+                       databaseName: "recon_test", username: "postgres",
+                       password: System.getenv("DARPAN_PG_TEST_PASSWORD") ?: "test", requireTls: "N"]
+            def setup = DriverManager.getConnection(JdbcUrlSupport.buildUrl(cfg), JdbcUrlSupport.connectionProperties(cfg))
+            setup.createStatement().execute("DROP TABLE IF EXISTS orders")
+            setup.createStatement().execute("CREATE TABLE orders (id INT PRIMARY KEY, total DECIMAL(10,2), updated_at TIMESTAMP)")
+            setup.createStatement().execute("INSERT INTO orders VALUES (1, 10.5, '2026-07-01 10:00:00'), (2, 20.0, '2026-07-02 10:00:00')")
+            setup.close()
 
-        Map out = ec.service.sync().name("facade.DatabaseFacadeServices.preview#DatabaseQuery")
-                .parameters([databaseSourceQueryId: "LIVE_PG_QUERY",
-                             windowStart: java.sql.Timestamp.valueOf("2026-07-01 00:00:00"),
-                             windowEnd: java.sql.Timestamp.valueOf("2026-07-03 00:00:00")])
-                .disableAuthz().call()
-        assertNull(out.error)
-        assertEquals(2, (out.rows as List).size())
-        assertEquals(["id", "total"] as Set, (out.columns as List) as Set)
+            Map out = ec.service.sync().name("facade.DatabaseFacadeServices.preview#DatabaseQuery")
+                    .parameters([databaseSourceQueryId: "LIVE_PG_QUERY",
+                                 windowStart: java.sql.Timestamp.valueOf("2026-07-01 00:00:00"),
+                                 windowEnd: java.sql.Timestamp.valueOf("2026-07-03 00:00:00")])
+                    .disableAuthz().call()
+            assertNull(out.error)
+            assertEquals(2, (out.rows as List).size())
+            assertEquals(["id", "total"] as Set, (out.columns as List) as Set)
+        }
     }
 
     @Test
     @EnabledIfEnvironmentVariable(named = "DARPAN_PG_TEST_HOST", matches = ".+")
     void validateConnectionTransientWithPostgresDialectSucceedsAgainstRealPostgres() {
-        // Fix 2: validate#DatabaseConnection's transient (pre-save "Test Connection") path had no
-        // dialect in-parameter, so JdbcUrlSupport.dialectOf defaulted to MYSQL and built a
-        // jdbc:mysql:// URL even for a real Postgres host — broken for any non-MySQL dialect. Passing
-        // dialect=POSTGRES here must now thread through to a working jdbc:postgresql:// connection.
-        Map out = ec.service.sync().name("facade.DatabaseFacadeServices.validate#DatabaseConnection")
-                .parameters([host: System.getenv("DARPAN_PG_TEST_HOST"),
-                             port: (System.getenv("DARPAN_PG_TEST_PORT") ?: "15432") as Long,
-                             databaseName: "recon_test", username: "postgres",
-                             password: System.getenv("DARPAN_PG_TEST_PASSWORD") ?: "test",
-                             dialect: "POSTGRES", requireTls: "N", connectTimeoutSeconds: 5L])
-                .disableAuthz().call()
-        assertEquals(true, out.ok)
-        assertNull(out.error)
-        assertNotNull(out.serverVersion)
+        withPrivateHostsAllowed {
+            // Fix 2: validate#DatabaseConnection's transient (pre-save "Test Connection") path had no
+            // dialect in-parameter, so JdbcUrlSupport.dialectOf defaulted to MYSQL and built a
+            // jdbc:mysql:// URL even for a real Postgres host — broken for any non-MySQL dialect. Passing
+            // dialect=POSTGRES here must now thread through to a working jdbc:postgresql:// connection.
+            Map out = ec.service.sync().name("facade.DatabaseFacadeServices.validate#DatabaseConnection")
+                    .parameters([host: System.getenv("DARPAN_PG_TEST_HOST"),
+                                 port: (System.getenv("DARPAN_PG_TEST_PORT") ?: "15432") as Long,
+                                 databaseName: "recon_test", username: "postgres",
+                                 password: System.getenv("DARPAN_PG_TEST_PASSWORD") ?: "test",
+                                 dialect: "POSTGRES", requireTls: "N", connectTimeoutSeconds: 5L])
+                    .disableAuthz().call()
+            assertEquals(true, out.ok)
+            assertNull(out.error)
+            assertNotNull(out.serverVersion)
+        }
+    }
+
+    /**
+     * The two live tests target a disposable loopback Postgres, which the JdbcUrlSupport host guard rejects unless
+     * database_source_allow_private_hosts is true. A local runtime's dev conf may default it on; the upstream runtime that CI
+     * builds does not, so each live test declares the intent itself, for its own duration only: every other test here
+     * keeps the guard as production has it (MySql/Postgres/Db2IntegrationTests do the same per class).
+     */
+    private static void withPrivateHostsAllowed(Closure body) {
+        String before = System.getProperty("database_source_allow_private_hosts")
+        System.setProperty("database_source_allow_private_hosts", "true")
+        try {
+            body.call()
+        } finally {
+            if (before == null) System.clearProperty("database_source_allow_private_hosts")
+            else System.setProperty("database_source_allow_private_hosts", before)
+        }
     }
 }
