@@ -85,6 +85,10 @@
 
     <service verb="list" noun="DatabaseSourceConfigs" allow-remote="true" authenticate="true">
         <description>Database connection configs visible in the active tenant. Credentials are never returned.</description>
+        <in-parameters>
+            <parameter name="includeArchived" type="Boolean" default="false"><description>DAR-BE-420: also list the binned
+                connections (Show archived).</description></parameter>
+        </in-parameters>
         <out-parameters>
             <parameter name="configs" type="List"><parameter name="config" type="Map"/></parameter>
         </out-parameters>
@@ -100,17 +104,23 @@
                 </entity-find>
                 <!-- Explicit allowlist rather than the whole row: the credential must never leave the server,
                      and an allowlist stays correct when new columns are added to the entity. -->
-                <set field="configs" from="configRows.collect { row -> [databaseSourceConfigId: row.databaseSourceConfigId, description: row.description,
+                <!-- DAR-BE-420: binned connections only under Show archived. -->
+                <set field="configs" from="darpan.facade.common.ConnectionBin.withoutBinned(configRows, includeArchived == true).collect { row -> [databaseSourceConfigId: row.databaseSourceConfigId, description: row.description,
                         dialect: row.dialect, host: row.host, port: row.port, databaseName: row.databaseName, username: row.username,
-                        requireTls: row.requireTls, isActive: row.isActive] }"/>
+                        requireTls: row.requireTls, isActive: row.isActive, isArchived: row.isArchived ?: 'N', archivedDate: row.archivedDate] }"/>
             </if>
         </actions>
     </service>
 
     <service verb="delete" noun="DatabaseSourceConfig" allow-remote="true" authenticate="true">
-        <description>Delete a database connection config. Tenant-admin only. Refuses while queries reference it.</description>
+        <description>Delete a database connection config: since DAR-BE-420 it moves to the bin (restore#DatabaseSourceConfig
+            brings it back; retention's CONNECTION_BIN window purges it). Tenant-admin only. Refuses while queries reference it,
+            so a binned connection has no query, no kept data (kept data is keyed by query ids) and no automation reading it.</description>
         <in-parameters><parameter name="databaseSourceConfigId" required="true"/></in-parameters>
-        <out-parameters><parameter name="ok" type="Boolean"/></out-parameters>
+        <out-parameters>
+            <parameter name="ok" type="Boolean"/>
+            <parameter name="binned" type="Boolean"/>
+        </out-parameters>
         <actions>
             <set field="ok" from="false"/>
             <if condition="!darpan.facade.common.TenantAccessSupport.hasActiveTenantRunAccessLive(ec)">
@@ -122,14 +132,49 @@
             <set field="existing" from="darpan.facade.common.TenantScopedFinder.findGlobalUnscoped(ec, 'darpan.database.DatabaseSourceConfig', 'delete#DatabaseSourceConfig existence check; requireTenantRecordAccess gates it on the next line').condition('databaseSourceConfigId', databaseSourceConfigId).useCache(false).one()"/>
             <set field="ignoreAccess" from="darpan.facade.common.TenantAccessSupport.requireTenantRecordAccess(ec, existing, &quot;Database source config ${databaseSourceConfigId} not found.&quot;)"/>
             <if condition="ec.message.hasError()"><return/></if>
+            <!-- DAR-BE-420: a binned connection is gone from view, and binning it again would push its window out. -->
+            <if condition="darpan.facade.common.ConnectionBin.isBinned(existing)">
+                <message error="true">Database source config ${databaseSourceConfigId} not found.</message>
+                <return/>
+            </if>
             <!-- Every referencing query counts, whatever its stamp: deleting the connection orphans them all. -->
             <set field="referencing" from="darpan.facade.common.TenantScopedFinder.findGlobalUnscoped(ec, 'darpan.database.DatabaseSourceQuery', 'delete#DatabaseSourceConfig orphan guard counts every query on a config the caller was just gated for').condition('databaseSourceConfigId', databaseSourceConfigId).count()"/>
             <if condition="referencing &gt; 0">
                 <message error="true">Cannot delete: ${referencing} saved quer${referencing == 1 ? 'y' : 'ies'} still use this connection.</message>
                 <return/>
             </if>
-            <service-call name="delete#darpan.database.DatabaseSourceConfig" in-map="[databaseSourceConfigId: databaseSourceConfigId]"/>
+            <!-- DAR-BE-420: the bin, not a delete. With no query left nothing reads it, so no system is named: a query id equal
+                 to this config id (per-entity sequences) must never pause that query's automations. -->
+            <set field="ignorePaused" from="darpan.facade.common.ConnectionBin.binConnection(ec, 'darpan.database.DatabaseSourceConfig', 'databaseSourceConfigId', databaseSourceConfigId, existing.companyUserGroupId, [])"/>
             <set field="ok" from="!ec.message.hasError()"/>
+            <set field="binned" from="ok"/>
+            <if condition="ok"><message>Moved database connection ${databaseSourceConfigId} to the bin. Restore it from Show archived.</message></if>
+        </actions>
+    </service>
+
+    <service verb="restore" noun="DatabaseSourceConfig" allow-remote="true" authenticate="true">
+        <description>DAR-BE-420: bring a binned database connection back from the bin. Tenant-admin only, owner only; one
+            answer for missing, foreign and not binned.</description>
+        <in-parameters><parameter name="databaseSourceConfigId" required="true"/></in-parameters>
+        <out-parameters>
+            <parameter name="ok" type="Boolean"/>
+            <parameter name="restored" type="Boolean"/>
+        </out-parameters>
+        <actions>
+            <set field="ok" from="false"/>
+            <set field="restored" from="false"/>
+            <if condition="!darpan.facade.common.TenantAccessSupport.hasActiveTenantRunAccessLive(ec)">
+                <message error="true">You do not have permission to change database sources in this tenant.</message>
+                <return/>
+            </if>
+            <set field="existing" from="darpan.facade.common.TenantScopedFinder.findGlobalUnscoped(ec, 'darpan.database.DatabaseSourceConfig', 'restore#DatabaseSourceConfig existence check; canAccessTenantRecord gates owner-only access on the next line (DAR-BE-420)').condition('databaseSourceConfigId', databaseSourceConfigId).useCache(false).one()"/>
+            <if condition="!darpan.facade.common.TenantAccessSupport.canAccessTenantRecord(ec, existing) || !darpan.facade.common.ConnectionBin.isBinned(existing)">
+                <message error="true">Database source config ${databaseSourceConfigId} was not found in the bin.</message>
+                <return/>
+            </if>
+            <set field="restored" from="darpan.facade.common.ConnectionBin.binRow(ec, 'darpan.database.DatabaseSourceConfig', 'databaseSourceConfigId', databaseSourceConfigId, existing.companyUserGroupId, false)"/>
+            <set field="ok" from="!ec.message.hasError()"/>
+            <if condition="ok"><message>Restored database connection ${databaseSourceConfigId}.</message></if>
         </actions>
     </service>
 

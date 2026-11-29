@@ -22,6 +22,7 @@ if (databaseSourceQueryId) {
         sql = queryRow.sqlSelect
         def configRow = ec.entity.find("darpan.database.DatabaseSourceConfig")
                 .condition("databaseSourceConfigId", queryRow.databaseSourceConfigId).disableAuthz().useCache(false).one()
+        if (darpan.facade.common.ConnectionBin.isBinned(configRow)) configRow = null   // DAR-BE-420: a binned connection answers as a missing one
         // The query row is tenant-checked above; its databaseSourceConfigId is a plain FK, so the pair is checked too.
         String mismatch = DatabaseExtractionSupport.queryConfigMismatch(queryRow, configRow)
         if (mismatch) ec.message.addError(mismatch)
@@ -33,6 +34,7 @@ if (databaseSourceQueryId) {
     } else {
         def configRow = ec.entity.find("darpan.database.DatabaseSourceConfig")
                 .condition("databaseSourceConfigId", databaseSourceConfigId).disableAuthz().useCache(false).one()
+        if (darpan.facade.common.ConnectionBin.isBinned(configRow)) configRow = null   // DAR-BE-420: a binned connection answers as a missing one
         TenantAccessSupport.requireTenantRecordAccess(ec, configRow,
                 "Database connection ${databaseSourceConfigId} not found.")
         if (!ec.message.hasError()) config = new HashMap(configRow)

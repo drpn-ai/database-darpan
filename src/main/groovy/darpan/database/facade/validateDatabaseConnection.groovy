@@ -14,6 +14,7 @@ Map config
 if (databaseSourceConfigId) {
     def row = ec.entity.find("darpan.database.DatabaseSourceConfig")
             .condition("databaseSourceConfigId", databaseSourceConfigId).disableAuthz().useCache(false).one()
+    if (darpan.facade.common.ConnectionBin.isBinned(row)) row = null   // DAR-BE-420: a binned connection answers as a missing one
     TenantAccessSupport.requireTenantRecordAccess(ec, row,
             "Database connection ${databaseSourceConfigId} not found.")
     if (ec.message.hasError()) { ok = false; error = ec.message.getErrors().join("; "); ec.message.clearErrors(); return }

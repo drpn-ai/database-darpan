@@ -29,6 +29,11 @@
         <field name="isActive" type="text-indicator" default="'Y'"/>
         <field name="createdDate" type="date-time"/>
         <field name="lastUpdatedDate" type="date-time"/>
+        <field name="isArchived" type="text-indicator"><description>DAR-BE-420: Y = in the bin (deleted, restorable
+            until retention's CONNECTION_BIN window ends). Null/N = live.</description></field>
+        <field name="archivedDate" type="date-time"><description>DAR-BE-420: when it was binned; only the bin writes it,
+            and retention purges only rows that have one.</description></field>
+
         <relationship type="one" title="Company" related="moqui.security.UserGroup" fk-name="DBSRCCONF_COMPANY">
             <key-map field-name="companyUserGroupId" related-field-name="userGroupId"/>
         </relationship>

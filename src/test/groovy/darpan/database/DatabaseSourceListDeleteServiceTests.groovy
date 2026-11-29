@@ -44,7 +44,7 @@ class DatabaseSourceListDeleteServiceTests {
     private static final Timestamp FROM_DATE = Timestamp.valueOf("2026-04-21 00:00:00")
 
     private static final List<String> CONFIG_KEYS = ["databaseSourceConfigId", "description", "dialect", "host", "port",
-                                                     "databaseName", "username", "requireTls", "isActive"].asImmutable()
+                                                     "databaseName", "username", "requireTls", "isActive", "isArchived", "archivedDate"].asImmutable()
     private static final List<String> QUERY_KEYS = ["databaseSourceQueryId", "databaseSourceConfigId", "description",
                                                     "sqlSelect", "isActive"].asImmutable()
 
@@ -201,11 +201,56 @@ class DatabaseSourceListDeleteServiceTests {
     // ---------------------------------------------------------------- delete#DatabaseSourceConfig
 
     @Test
-    void deleteConfigRemovesAnUnreferencedConfigOfTheActiveTenant() {
+    void deleteConfigBinsAnUnreferencedConfigOfTheActiveTenant() {
         ec.entity.find("darpan.database.DatabaseSourceQuery").condition("databaseSourceQueryId", "DBLD_Q_K1").disableAuthz().deleteAll()
         Map out = production { invoke("facade.DatabaseFacadeServices.delete#DatabaseSourceConfig", [databaseSourceConfigId: "DBLD_CONF_K1"]) }
         assertEquals(true, out.ok, "${ec.message.errors}")
-        assertNull(configRow("DBLD_CONF_K1"))
+        assertEquals(true, out.binned)
+        assertEquals("Y", configRow("DBLD_CONF_K1").isArchived, "DAR-BE-420: binned, not deleted")
+        assertNotNull(configRow("DBLD_CONF_K1").archivedDate)
+    }
+
+    /** DAR-BE-420: a binned connection is gone from the list, every use and a second delete; only its owner restores it. */
+    @Test
+    void aBinnedConfigIsGoneFromEveryUseAndOnlyItsOwnerRestoresIt() {
+        ec.entity.find("darpan.database.DatabaseSourceQuery").condition("databaseSourceQueryId", "DBLD_Q_K1").disableAuthz().deleteAll()
+        assertEquals(true, production { invoke("facade.DatabaseFacadeServices.delete#DatabaseSourceConfig", [databaseSourceConfigId: "DBLD_CONF_K1"]) }.ok)
+        ec.message.clearErrors()
+
+        assertEquals(["DBLD_CONF_K2"], dbldIds(production { invoke("facade.DatabaseFacadeServices.list#DatabaseSourceConfigs", [:]) }.configs as List, "databaseSourceConfigId"))
+        Map shown = (production { invoke("facade.DatabaseFacadeServices.list#DatabaseSourceConfigs", [includeArchived: true]) }.configs as List)
+                .find { it.databaseSourceConfigId == "DBLD_CONF_K1" } as Map
+        assertEquals("Y", shown?.isArchived, "Show archived lists it")
+
+        assertEquals(false, production { invoke("facade.DatabaseFacadeServices.delete#DatabaseSourceConfig", [databaseSourceConfigId: "DBLD_CONF_K1"]) }.ok)
+        assertEquals(["Database source config DBLD_CONF_K1 not found."], ec.message.errors, "binning again would push its window out")
+        ec.message.clearErrors()
+        production { invoke("facade.DatabaseFacadeServices.save#DatabaseSourceQuery", [databaseSourceConfigId: "DBLD_CONF_K1", description: "x",
+                sqlSelect: "SELECT 1 AS one"]) }
+        assertEquals(["Database source config DBLD_CONF_K1 not found."], ec.message.errors, "no query is attached to a binned connection")
+        ec.message.clearErrors()
+        production { invoke("facade.DatabaseFacadeServices.probe#DatabaseConnection", [databaseSourceConfigId: "DBLD_CONF_K1"]) }
+        assertEquals(["Database source config DBLD_CONF_K1 not found."], ec.message.errors, "a binned connection is not probed")
+        ec.message.clearErrors()
+
+        // Another tenant's binned connection: not this tenant's to restore, and indistinguishable from a missing one.
+        ec.entity.find("darpan.database.DatabaseSourceConfig").condition("databaseSourceConfigId", "DBLD_CONF_G").disableAuthz()
+                .updateAll([isArchived: "Y", archivedDate: new Timestamp(System.currentTimeMillis())])
+        ["DBLD_CONF_G", "DBLD_NEVER"].each { String id ->
+            assertEquals(false, production { invoke("facade.DatabaseFacadeServices.restore#DatabaseSourceConfig", [databaseSourceConfigId: id]) }.ok)
+            assertEquals(["Database source config ${id} was not found in the bin.".toString()], ec.message.errors)
+            ec.message.clearErrors()
+        }
+        assertEquals("Y", configRow("DBLD_CONF_G").isArchived)
+
+        assertEquals(false, production { invoke("facade.DatabaseFacadeServices.restore#DatabaseSourceConfig", [databaseSourceConfigId: "DBLD_CONF_K2"]) }.ok)
+        assertEquals(["Database source config DBLD_CONF_K2 was not found in the bin."], ec.message.errors, "a live one is not in the bin")
+        ec.message.clearErrors()
+        Map restored = production { invoke("facade.DatabaseFacadeServices.restore#DatabaseSourceConfig", [databaseSourceConfigId: "DBLD_CONF_K1"]) }
+        assertEquals([true, true], [restored.ok, restored.restored], "${ec.message.errors}")
+        assertEquals("N", configRow("DBLD_CONF_K1").isArchived)
+        assertNull(configRow("DBLD_CONF_K1").archivedDate, "retention can never take a restored connection")
+        assertEquals(["DBLD_CONF_K1", "DBLD_CONF_K2"], dbldIds(production { invoke("facade.DatabaseFacadeServices.list#DatabaseSourceConfigs", [:]) }.configs as List, "databaseSourceConfigId"))
     }
 
     @Test

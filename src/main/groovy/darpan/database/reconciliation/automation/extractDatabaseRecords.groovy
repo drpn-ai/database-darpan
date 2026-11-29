@@ -31,6 +31,7 @@ if (queryRow && !ec.message.hasError()) {
     configRow = ec.entity.find("darpan.database.DatabaseSourceConfig")
             .condition("databaseSourceConfigId", queryRow.databaseSourceConfigId)
             .disableAuthz().useCache(false).one()
+    if (darpan.facade.common.ConnectionBin.isBinned(configRow)) configRow = null   // DAR-BE-420: a binned connection answers as a missing one
     // Fails closed on a missing connection, a blank tenant on either side, or two tenants.
     String mismatch = DatabaseExtractionSupport.queryConfigMismatch(queryRow, configRow)
     if (mismatch) ec.message.addError(mismatch)

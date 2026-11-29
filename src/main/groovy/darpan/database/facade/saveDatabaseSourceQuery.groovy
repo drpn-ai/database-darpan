@@ -13,6 +13,7 @@ if (!tenantId) { ec.message.addError("No active tenant."); return }
 // tenant's connection. Mirrors the guard in extractDatabaseRecords.groovy.
 def configRow = ec.entity.find("darpan.database.DatabaseSourceConfig")
         .condition("databaseSourceConfigId", databaseSourceConfigId).disableAuthz().useCache(false).one()
+if (darpan.facade.common.ConnectionBin.isBinned(configRow)) configRow = null   // DAR-BE-420: a binned connection answers as a missing one
 TenantAccessSupport.requireTenantRecordAccess(ec, configRow,
         "Database source config ${databaseSourceConfigId} not found.")
 if (ec.message.hasError()) return
