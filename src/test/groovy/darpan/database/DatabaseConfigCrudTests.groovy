@@ -42,16 +42,15 @@ class DatabaseConfigCrudTests {
         assertFalse(g.contains('password'), 'password must never leave the server')
     }
 
-    /** DAR-BE-292: a connection is the run tier's (tenant user, editor, tenant admin); view-only stays out. */
+    /** DAR-BE-292: a connection is the run tier's (tenant user, editor, tenant admin); view-only stays out. DAR-BE-417: a write
+     *  re-checks that right live, never on the request's scope (canRunActiveTenantReconciliation is the scope's read gate). */
     @Test void writeServicesGateOnTenantRunPermission() {
-        assertTrue(script('saveDatabaseSourceConfig').text.contains('canRunActiveTenantReconciliation'),
-                'save must be run-tier gated')
-        assertTrue(script('saveDatabaseSourceQuery').text.contains('canRunActiveTenantReconciliation'),
-                'query save must be run-tier gated')
-        assertTrue(serviceBlock('delete', 'DatabaseSourceConfig').contains('canRunActiveTenantReconciliation'),
-                'delete must be run-tier gated')
-        assertTrue(serviceBlock('delete', 'DatabaseSourceQuery').contains('canRunActiveTenantReconciliation'),
-                'query delete must be run-tier gated')
+        Map<String, String> writes = [save: script('saveDatabaseSourceConfig').text, 'query save': script('saveDatabaseSourceQuery').text,
+                                      delete: serviceBlock('delete', 'DatabaseSourceConfig'), 'query delete': serviceBlock('delete', 'DatabaseSourceQuery')]
+        writes.each { String what, String body ->
+            assertTrue(body.contains('hasActiveTenantRunAccessLive'), "${what} must be run-tier gated, live")
+            assertTrue(!body.contains('canRunActiveTenantReconciliation'), "${what} must not decide on the scope's answer")
+        }
     }
 
     @Test void saveValidatesTheHostBeforePersisting() {

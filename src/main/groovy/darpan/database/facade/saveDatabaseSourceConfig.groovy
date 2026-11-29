@@ -6,7 +6,7 @@ import java.sql.Timestamp
 
 ec.context.ok = false
 
-if (!TenantAccessSupport.canRunActiveTenantReconciliation(ec)) {
+if (!TenantAccessSupport.hasActiveTenantRunAccessLive(ec)) {
     ec.message.addError("You do not have permission to change database sources in this tenant.")
     return
 }
