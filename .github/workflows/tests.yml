@@ -35,7 +35,8 @@ jobs:
     # version the tests document. The credentials are each container's own throwaway superuser: they live only for the
     # job, are reachable only from this runner, and grant nothing anywhere else. The health checks hold the steps until
     # each server accepts connections, so a half-booted server never reads as a test failure.
-    # Db2IntegrationTests stays skipped here: see the DARPAN_DB2_TEST_HOST note on the test step.
+    # Db2 is not a service: its first boot (instance plus database) takes minutes, and a health-checked service would hold
+    # every step until it finished. It starts as the first step instead and boots while the backend builds.
     services:
       mysql:
         image: mysql:8.4
@@ -64,6 +65,15 @@ jobs:
           --health-retries=12
 
     steps:
+      # IBM's Db2 Community Edition image, pinned to the version of the jcc driver this component ships (build.gradle).
+      # It needs --privileged (its own kernel tuning). Throwaway credentials, as for the services above.
+      - name: Start Db2 (boots in the background while the backend builds)
+        run: |
+          docker run -d --name db2 --privileged -p 50000:50000 \
+            -e LICENSE=accept -e DB2INSTANCE=db2inst1 -e DB2INST1_PASSWORD=darpan_ci_root -e DBNAME=RECONTST \
+            -e ARCHIVE_LOGS=false -e AUTOCONFIG=false -e SAMPLEDB=false \
+            icr.io/db2_community/db2:11.5.9.0
+
       - name: Check out database-darpan (code under test)
         uses: actions/checkout@v5
         with:
@@ -111,9 +121,24 @@ jobs:
         working-directory: darpan-backend
         run: ./gradlew --no-daemon --console=plain :runtime:component:moqui-gql:jar :runtime:component:moqui-rules:jar :runtime:component:moqui-jexl:jar load
 
+      # The image logs "Setup has completed" once the instance and RECONTST accept connections. Bounded, and it fails
+      # with the container's log tail rather than letting Db2IntegrationTests fail on a half-booted server.
+      - name: Wait for Db2
+        run: |
+          start=$(date +%s)
+          until docker logs db2 2>&1 | grep -q "Setup has completed"; do
+            if [ "$(docker inspect -f '{{.State.Running}}' db2)" != true ]; then
+              echo "::error::the Db2 container exited"; docker logs --tail 60 db2; exit 1
+            fi
+            if [ $(( $(date +%s) - start )) -ge 480 ]; then
+              echo "::error::Db2 not ready after 8 minutes of waiting"; docker logs --tail 60 db2; exit 1
+            fi
+            sleep 10
+          done
+          echo "Db2 ready; this step waited $(( $(date +%s) - start )) s"
+
       # The live tests read these (see each class's config()); the test JVM inherits the step's environment.
-      # DARPAN_DB2_TEST_HOST is left unset on purpose: no Db2 service yet, so Db2IntegrationTests skips by name.
-      - name: Run database-darpan test suite (with live MySQL and Postgres)
+      - name: Run database-darpan test suite (with live MySQL, Postgres and Db2)
         working-directory: darpan-backend
         env:
           DARPAN_MYSQL_TEST_HOST: 127.0.0.1
@@ -122,6 +147,9 @@ jobs:
           DARPAN_PG_TEST_HOST: 127.0.0.1
           DARPAN_PG_TEST_PORT: '5432'
           DARPAN_PG_TEST_PASSWORD: darpan_ci_root
+          DARPAN_DB2_TEST_HOST: 127.0.0.1
+          DARPAN_DB2_TEST_PORT: '50000'
+          DARPAN_DB2_TEST_PASSWORD: darpan_ci_root
         run: ./gradlew --no-daemon --console=plain :runtime:component:database-darpan:test
 
       # Gradle prints nothing for a passing test here, and a Test task that matched no test still passes. This prints what
